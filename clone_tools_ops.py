@@ -1,4 +1,4 @@
-import bpy, addon_utils, os, zipfile, webbrowser, shutil, json, time, csv, tempfile, uuid, hashlib, math
+import bpy, addon_utils, os, re, zipfile, webbrowser, shutil, json, time, csv, tempfile, uuid, hashlib, math
 import mathutils
 
 from pathlib import Path
@@ -1808,6 +1808,7 @@ class CT_OT_RenderCharacterSheet(Operator):
         scene.render.image_settings.color_mode = 'RGBA' if ctglobals.charsheet_transparent_bg else 'RGB'
         ctglobals.charsheet_shots.clear()
         pose_cycle = self._fashion_pose_cycle(ctglobals)
+        original_pose_dropdown = getattr(wm, 'selected_pose_action', '')
 
         rendered_count = 0
         rendered_paths = []
@@ -1848,6 +1849,18 @@ class CT_OT_RenderCharacterSheet(Operator):
             scene.render.film_transparent = original_transparent
             scene.render.image_settings.file_format = original_format
             scene.render.image_settings.color_mode = original_color_mode
+
+            # If we cycled poses, return the rig to A-Pose and restore the
+            # pose dropdown selection so the model isn't left mid-pose.
+            if pose_cycle:
+                try:
+                    bpy.ops.animation.restore_default_a_pose()
+                except Exception as ex:
+                    print(f"CloneX: Warning - Could not restore A-Pose after Fashion Shoot: {ex}")
+                try:
+                    wm.selected_pose_action = original_pose_dropdown
+                except Exception:
+                    pass
 
         sheet_path = None
         if ctglobals.charsheet_build_page and rendered_paths:
@@ -2748,13 +2761,15 @@ class CT_OT_RestoreDefaultAPose(Operator):
                 pb.rotation_euler = (0.0, 0.0, 0.0)
 
     @staticmethod
-    def _apply_local_default_action(target_arm, gender):
+    def _find_local_default_action(gender):
+        """Pick the best 'A pose' / 'Default pose' candidate without applying it."""
         preferred_local_actions = {
             f"{gender} Default Pose",
             f"{gender} A Pose",
             f"{gender} Default A Pose",
             "Default Pose",
             "A Pose",
+            "A-pose",
         }
 
         def action_rank(action_name):
@@ -2762,9 +2777,12 @@ class CT_OT_RestoreDefaultAPose(Operator):
             exact_score = 0 if action_name in preferred_local_actions else 1
             gender_score = 0 if gender.lower() in normalized else 1
             default_score = 0 if 'default' in normalized else 1
-            a_pose_score = 0 if 'a pose' in normalized or 'a  pose' in normalized else 1
+            a_pose_score = 0 if 'a pose' in normalized else 1
             standing_penalty = 1 if 'standing' in normalized else 0
-            return (exact_score, gender_score, default_score, a_pose_score, standing_penalty, len(action_name))
+            # Prefer the unsuffixed name (no .001/.002) to avoid duplicate imports.
+            suffix_penalty = 1 if re.search(r'\.\d{3,}$', action_name) else 0
+            return (exact_score, gender_score, default_score, a_pose_score,
+                    standing_penalty, suffix_penalty, len(action_name))
 
         candidates = [
             action for action in bpy.data.actions
@@ -2772,13 +2790,32 @@ class CT_OT_RestoreDefaultAPose(Operator):
                    for token in (gender.lower(), 'default', 'a pose'))
             and 'standing' not in action.name.lower()
         ]
-        for action in sorted(candidates, key=lambda a: action_rank(a.name)):
-            if target_arm.animation_data is None:
-                target_arm.animation_data_create()
-            target_arm.animation_data.action = action
-            CT_OT_ApplyPoseFromDropdown._assign_action_slot(target_arm)
-            return action.name
-        return None
+        if not candidates:
+            return None
+        return sorted(candidates, key=lambda a: action_rank(a.name))[0]
+
+    @staticmethod
+    def _force_apply_action(target_arm, action, context):
+        """Assign action and force the rig to re-evaluate, even if action was already active."""
+        if target_arm.animation_data is None:
+            target_arm.animation_data_create()
+
+        # Reset bones to rest so a re-applied action actually changes bone transforms,
+        # and so any stale pose state from a previous render/cycle is cleared.
+        CT_OT_RestoreDefaultAPose._reset_pose_bones_to_rest(target_arm)
+
+        # Clear-then-assign forces Blender to treat this as a new action assignment
+        # rather than skipping a no-op when the same action is already attached.
+        target_arm.animation_data.action = None
+        target_arm.animation_data.action = action
+        CT_OT_ApplyPoseFromDropdown._assign_action_slot(target_arm)
+
+        # Re-evaluate at the current frame so pose F-curves are sampled onto bones.
+        context.scene.frame_set(context.scene.frame_current)
+        try:
+            context.view_layer.update()
+        except Exception:
+            pass
 
     def execute(self, context):
         props = context.scene.clone_props
@@ -2789,10 +2826,10 @@ class CT_OT_RestoreDefaultAPose(Operator):
             return {'CANCELLED'}
 
         # Prefer local default/A-pose actions from the loaded character file.
-        applied_action = self._apply_local_default_action(target_arm, gender)
-        if applied_action:
-            context.scene.frame_set(1)
-            self.report({'INFO'}, f"Restored A pose using local action: {applied_action}")
+        action = self._find_local_default_action(gender)
+        if action is not None:
+            self._force_apply_action(target_arm, action, context)
+            self.report({'INFO'}, f"Restored A pose using local action: {action.name}")
             return {'FINISHED'}
 
         # Preferred fallback: restore the original pose snapshot captured before the
@@ -2806,13 +2843,21 @@ class CT_OT_RestoreDefaultAPose(Operator):
                     pass
 
         if CT_OT_ApplyPoseFromDropdown._restore_pose_snapshot(target_arm):
-            context.scene.frame_set(1)
+            context.scene.frame_set(context.scene.frame_current)
+            try:
+                context.view_layer.update()
+            except Exception:
+                pass
             self.report({'INFO'}, "Restored default pose from stored character snapshot")
             return {'FINISHED'}
 
         # Final fallback: reset to armature rest transforms.
         self._reset_pose_bones_to_rest(target_arm)
-        context.scene.frame_set(1)
+        context.scene.frame_set(context.scene.frame_current)
+        try:
+            context.view_layer.update()
+        except Exception:
+            pass
         self.report({'INFO'}, "Restored default A pose from rig rest transforms")
         return {'FINISHED'}
 
