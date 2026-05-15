@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Clonex.WTFork",
     "author": "WTFork Community",
-    "version": (2, 5, 0),
+    "version": (2, 5, 1),
     "blender": (5, 0, 0),
     "description": "A community fork of Clone Tools - Enhanced CloneX 3D workflow addon",
     "category": "Animation",

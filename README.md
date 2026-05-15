@@ -19,6 +19,19 @@ Community-maintained fork of the original Clone Tools addon for CloneX workflows
 - Addon assets/icons/docs used by the addon and documentation
 - Build helper scripts (`build_addon*.ps1`, `build_addon.bat`)
 
+## Highlights (2.5.1)
+- **Fashion Shoot character-sheet preset** — 8-shot editorial camera
+  sequence (head / bust / three-quarter / full body / profile) with
+  optional 4-pose cycling across the shots, picked from the loaded
+  pose libraries.
+- **Managed Style Library** — stable per-user library path with a
+  source registry, plus tools to *Export*, *Relink Offline*,
+  *Delete Offline References*, and *Merge Duplicate Styles* (collapses
+  duplicate-named asset collections like `m_brwn_shaggy.001`/`.002`).
+- **Restore Default A-Pose** button in Pose & Animate that reliably
+  returns the rig to its default A-Pose, including after a Fashion
+  Shoot pose-cycle render.
+
 ## What This Repo Does Not Include
 - CloneX character source zips / large character build payloads
 - Local crash logs and local test artifacts

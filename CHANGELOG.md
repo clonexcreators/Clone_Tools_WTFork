@@ -5,6 +5,52 @@ All notable changes to the Clonex.WTFork addon will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.5.1] - 2026-05-15
+
+### Added
+- **Fashion Shoot character-sheet preset**: New `FASHION_SHOOT` option on the
+  Character Sheet panel that builds an 8-shot editorial camera sequence
+  (head / bust / three-quarter / full body / profile) sized via per-shot
+  fill percentage and lens. Renders into the configured output folder
+  alongside an optional stitched contact sheet.
+- **Fashion Shoot pose cycling**: `Pose Assignment` selector with two modes:
+  *Current Pose* (use whatever pose is on the rig for every shot) and
+  *Cycle Selected Poses* (rotate through up to four user-picked pose
+  actions across the shot sequence).
+- **Managed CloneX Style Library**: New library lives under Blender's user
+  data (`<user>/datafiles/clonex_wtfork/style_library`) so the asset
+  library path is stable across project relocations.
+- **Style source registry (`style_sources.json`)**: Tracks the original
+  source `.blend` / `.glb` for every imported style asset so they can be
+  relinked or audited later.
+- **Style Library tools**:
+  - *Export Style Library*: copy the managed library to a chosen folder.
+  - *Relink Offline Styles*: scan a folder for source files matching
+    offline registry entries and rebind them.
+  - *Delete Offline References*: prune dead registry entries.
+  - *Merge Duplicate Styles*: collapse duplicate-named asset collections
+    (e.g. `m_brwn_shaggy.001`, `.002`) into a single canonical entry.
+- **Restore Default A-Pose** button in the Pose & Animate panel for
+  quickly getting the rig back to its default A-Pose.
+
+### Fixed
+- **Restore Default A-Pose was a no-op when the rig already had the
+  matched action assigned.** Blender skips re-evaluation when the same
+  action is reassigned, so the bones stayed put. The operator now resets
+  pose bones to rest first, clear-then-reassigns the action to force
+  re-evaluation, and calls `view_layer.update()` so the change is
+  immediately visible.
+- **Fashion Shoot CYCLE_POSES left the rig stuck in the last cycled
+  pose.** The render operator now snapshots `wm.selected_pose_action`,
+  and in its `finally` block restores the rig to A-Pose via
+  `animation.restore_default_a_pose` and puts the dropdown back to its
+  pre-render value.
+
+### Maintenance
+- Removed outdated build/fix-history docs (`BUG_FIXES_APPLIED.md`,
+  `BUILD_README.md`, `ENHANCED_*`, `LONGPATH_*`) — superseded by
+  `README.md`, `CHANGELOG.md`, and `VERSION_INFO.md`.
+
 ## [2.5.0] - 2025-01-28
 
 ### 🚀 WTFork Community Release - Enhanced Features

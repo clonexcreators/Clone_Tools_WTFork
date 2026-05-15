@@ -1,16 +1,32 @@
 # Clonex.WTFork Version Information
 
-## Current Version: 2.5.0
-**Release Date**: January 28, 2025  
-**Compatibility**: Blender 4.5.0+  
+## Current Version: 2.5.1
+**Release Date**: May 15, 2026  
+**Compatibility**: Blender 5.0.0+  
 **Fork**: Community-enhanced version of Clone Tools
 
 ---
 
 ## Version History
 
-### 🎯 Version 2.5.0 (Current - WTFork Community Release)
-- **Target Blender**: 4.5.0 and higher
+### 🎯 Version 2.5.1 (Current - Fashion Shoot + Style Library)
+- **Target Blender**: 5.0.0 and higher
+- **Python Version**: 3.11.x (Blender bundled)
+- **Release Type**: Feature release
+- **Status**: ✅ Stable - Community Maintained
+
+**Key Updates:**
+- Fashion Shoot character-sheet preset with 8-shot editorial camera sequence
+- Cycle-poses mode for Fashion Shoot (4 user-picked pose actions)
+- Managed CloneX Style Library under Blender user data with stable path
+- Style source registry (`style_sources.json`) for relink/audit
+- Style Library tools: Export, Relink Offline, Delete Offline, Merge Duplicates
+- Restore Default A-Pose button in the Pose & Animate panel
+- Fix: Restore Default A-Pose now actually re-evaluates the rig
+- Fix: Fashion Shoot CYCLE_POSES restores rig to A-Pose after render
+
+### 🎯 Version 2.5.0 (WTFork Community Release)
+- **Target Blender**: 5.0.0 and higher
 - **Python Version**: 3.11.x (Blender bundled)
 - **Release Type**: Community Fork with Enhancements
 - **Status**: ✅ Stable - Community Maintained
@@ -33,11 +49,11 @@
 
 | Blender Version | Clonex.WTFork Version | Support Status | Notes |
 |----------------|-------------------|---------------|--------|
-| 4.5.0+ | 2.5.0 | ✅ **Current** | Community fork with enhancements |
-| 4.5.0+ | 2.1.0 | ⚠️ Legacy | Original Clone Tools (use 2.5.0) |
-| 4.0.0 - 4.4.x | 2.0.0 | ❌ Deprecated | Upgrade to 2.5.0 recommended |
+| 5.0.0+ | 2.5.1 | ✅ **Current** | Fashion Shoot + Style Library tools |
+| 5.0.0+ | 2.5.0 | ⚠️ Superseded | Use 2.5.1 |
+| 4.5.0+ | 2.1.0 | ⚠️ Legacy | Original Clone Tools (pre-WTFork) |
+| 4.0.0 - 4.4.x | 2.0.0 | ❌ Deprecated | Upgrade to 2.5.1 recommended |
 | 3.6.0 - 3.6.x | 2.0.0 | ❌ Deprecated | Legacy support only |
-| 3.2.0 - 3.5.x | 2.0.0 | ❌ Deprecated | Original target version |
 | < 3.2.0 | ❌ Not Supported | ❌ Incompatible | Upgrade required |
 
 ## API Compatibility Status
@@ -65,9 +81,9 @@
 - **Storage**: 500MB free space for addon and content packs
 
 ### Blender Requirements
-- **Version**: Blender 4.5.0 or higher
+- **Version**: Blender 5.0.0 or higher
 - **Python**: Uses Blender's bundled Python (no external installation needed)
-- **Features**: Asset Browser, Collections, Node Editor
+- **Features**: Asset Browser, Collections, Node Editor, Action Slots
 
 ## Feature Compatibility
 
@@ -130,13 +146,12 @@
 ## Support Information
 
 ### Getting Help
-- **Documentation**: [GitHub Repository](https://github.com/rtfkt-inc/CloneTools)
-- **Issues**: Report bugs via [GitHub Issues](https://github.com/rtfkt-inc/CloneTools/issues)
-- **Community**: RTFKT Discord server for community support
+- **Documentation**: [GitHub Repository](https://github.com/clonexcreators/Clone_Tools_WTFork)
+- **Issues**: Report bugs via [GitHub Issues](https://github.com/clonexcreators/Clone_Tools_WTFork/issues)
 
 ### Reporting Issues
 When reporting issues, please include:
-- Clone Tools version (2.1.0)
+- Clonex.WTFork version (2.5.1)
 - Blender version and build info
 - Operating system and version
 - Steps to reproduce the issue
@@ -144,5 +159,5 @@ When reporting issues, please include:
 
 ---
 
-**Last Updated**: January 28, 2025  
-**Maintained By**: RTFKT Development Team
+**Last Updated**: May 15, 2026  
+**Maintained By**: WTFork Community
