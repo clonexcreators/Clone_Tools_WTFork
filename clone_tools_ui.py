@@ -90,41 +90,54 @@ class CT_PT_StylePanel(CT_BasePanel, Panel):
             clone_props = get_scene().clone_props
             wm = context.window_manager
             ctglobals = wm.ctglobals
-            prefs = context.preferences.addons[__package__].preferences
 
             layout = self.layout
+            style_path = ctutils.get_style_library_path(context)
+            offline_sources = ctutils.get_offline_style_sources(context)
 
             if not ctglobals.style_lib_initialized:
-                layout.label(text='Style Library Path')
-                row = layout.row()
-                row.prop(prefs, 'style_library_path', text='')
-                row = layout.row()
+                hero = layout.box()
+                hero.label(text='Managed Style Library', icon='ASSET_MANAGER')
+                hero.label(text=style_path if style_path else 'Not initialized', icon='FILE_FOLDER')
+                row = hero.row()
+                row.scale_y = 1.25
                 row.operator(
                     ctops.CT_OT_InitStyleLibraryButton.bl_idname,
-                    text='Create Style Library',
-                    depress=True,
-                    emboss=True
+                    text='Initialize Managed Library',
+                    icon='ADD'
                 )
 
             if ctglobals.style_lib_initialized:
-                row = layout.row()
-                row.operator('ct.open_style_library_button', text='Open Style Library', icon='ASSET_MANAGER')
+                hero = layout.box()
+                hero.label(text='Managed Style Library', icon='ASSET_MANAGER')
+                hero.label(text=style_path if style_path else 'Unavailable', icon='FILE_FOLDER')
 
-                # row = layout.row()
-                # row.operator(
-                #     ctops.CT_OT_SyncStyleLibraryButton.bl_idname,
-                #     text='Sync Style Library',
-                #     emboss=True,
-                #     icon='FILE_REFRESH')
+                actions = hero.row(align=True)
+                actions.scale_y = 1.15
+                actions.operator('ct.import_style_button', text='Import Style', icon='IMPORT')
+                actions.operator('ct.open_style_library_button', text='Open Library', icon='VIEWZOOM')
 
-                row = layout.row()
-                row.operator('ct.import_style_button', text='Import New Style', icon='IMPORT')
+                tools = layout.box()
+                tools.label(text='Library Tools', icon='TOOL_SETTINGS')
+                row = tools.row(align=True)
+                row.operator(ctops.CT_OT_ExportStyleLibraryOperator.bl_idname, text='Export', icon='EXPORT')
+                row.operator(ctops.CT_OT_MergeDuplicateStylesOperator.bl_idname, text='Merge Duplicates', icon='AUTOMERGE_ON')
 
-            layout.label(text=f"Currently Equipped ({len(clone_props.trait_collection)})")
+                offline_box = layout.box()
+                offline_box.label(text=f'Offline Sources: {len(offline_sources)}', icon='ERROR' if offline_sources else 'CHECKMARK')
+                actions = offline_box.row(align=True)
+                actions.operator(ctops.CT_OT_RelinkOfflineStylesOperator.bl_idname, text='Relink', icon='FILE_REFRESH')
+                actions.operator(ctops.CT_OT_ClearOfflineStylesOperator.bl_idname, text='Clear Offline', icon='TRASH')
+                if offline_sources:
+                    for asset_name, source_path, _ in offline_sources[:8]:
+                        offline_box.label(text=f'{asset_name} -> {os.path.basename(source_path)}', icon='DOT')
+
+            equipped_box = layout.box()
+            equipped_box.label(text=f'Currently Equipped ({len(clone_props.trait_collection)})', icon='OUTLINER_COLLECTION')
             grid = layout.grid_flow(row_major=True, columns=0)
 
             for trait in clone_props.trait_collection:
-                cell = grid.box()
+                cell = equipped_box.box()
                 try:
                     cell.template_icon(get_collection(trait.name).preview.icon_id, scale=4)
                     row = cell.row()
@@ -161,24 +174,25 @@ class CT_PT_PoseAndAnimatePanel(CT_BasePanel, Panel):
         ctglobals = wm.ctglobals
 
         if not ctglobals.poses_loaded:
-            row = layout.row()
+            intro = layout.box()
+            intro.label(text='Load the bundled pose and animation libraries.', icon='ARMATURE_DATA')
+            row = intro.row()
             row.scale_y = 1.5
             row.operator(
                 ctops.CT_OT_LoadPosesOperator.bl_idname, 
                 text='Load Pose Library', 
-                depress=True, 
-                emboss=True, 
                 icon='ARMATURE_DATA'
             )    
         else:
             if context.mode != 'POSE':
-                # Add a button to switch to POSE mode
-                row = layout.row()
+                mode_box = layout.box()
+                mode_box.label(text='Pose tools require Pose Mode.', icon='POSE_HLT')
+                row = mode_box.row()
                 row.scale_y = 1.5
                 row.operator(
                     ctops.CT_OT_PoseModeButton.bl_idname, 
                     text="Switch to Pose Mode", 
-                    depress=True, icon='POSE_HLT'
+                    icon='POSE_HLT'
                 )
             else:
                 row = layout.row()
@@ -189,7 +203,9 @@ class CT_PT_PoseAndAnimatePanel(CT_BasePanel, Panel):
                     if ctglobals.pose_or_animate == 'animate':
                         content_pack_name = 'content_pack_anims'
 
-                    row = layout.row()
+                    source_box = layout.box()
+                    source_box.label(text='Library Source', icon='ASSET_MANAGER')
+                    row = source_box.row(align=True)
                     row.prop(wm, content_pack_name, text='')
                     row.operator(
                         ctops.CT_OT_RefreshContentPacks.bl_idname,
@@ -197,18 +213,33 @@ class CT_PT_PoseAndAnimatePanel(CT_BasePanel, Panel):
                         icon='FILE_REFRESH').sync_type = ctglobals.pose_or_animate
 
                     if ctglobals.pose_or_animate == 'pose':
-                        row = layout.row()
+                        pose_box = layout.box()
+                        pose_box.label(text='Pose Controls', icon='POSE_HLT')
+                        default_row = pose_box.row()
+                        default_row.scale_y = 0.9
+                        default_row.operator(
+                            ctops.CT_OT_RestoreDefaultAPose.bl_idname,
+                            text='Restore Default A Pose',
+                            icon='ARMATURE_DATA'
+                        )
+
+                        row = pose_box.row()
                         row.prop(wm, 'selected_pose_action', text='Pose')
-                        apply_row = layout.row()
+                        apply_row = pose_box.row()
                         apply_row.scale_y = 1.2
                         apply_row.operator('animation.apply_pose_from_dropdown', text='Apply Pose', icon='POSE_HLT')
+                        pose_box.label(text='Use the dropdown for direct viewport posing.', icon='INFO')
+                    else:
+                        anim_box = layout.box()
+                        anim_box.label(text='Animation Controls', icon='ANIM')
+                        anim_box.label(text='Select an animation pack, then apply assets from the Asset Browser.', icon='INFO')
 
                     box = layout.box()
-                    box.label(text='Use Asset Browser to select pose/animation assets.', icon='ASSET_MANAGER')
+                    box.label(text='Asset Browser Workflow', icon='ASSET_MANAGER')
                     if ctglobals.pose_or_animate == 'animate':
-                        box.label(text='Right-click an animation asset to Apply/Append.', icon='INFO')
+                        box.label(text='Right-click an animation asset to Apply or Append.', icon='INFO')
                     else:
-                        box.label(text='Use pose library actions from the Asset Browser.', icon='INFO')
+                        box.label(text='Use the Asset Browser for browsing, or the dropdown for direct pose application.', icon='INFO')
 
 class CT_PT_PoseSubPanel(CT_BasePanel, Panel):
     bl_label = 'Pose'
@@ -449,7 +480,9 @@ class CT_PT_RenderPanel(CT_BasePanel, Panel):
         clone_props = get_scene().clone_props
 
         layout = self.layout
-        col = layout.column()
+        quality_box = layout.box()
+        quality_box.label(text='Render Quality', icon='PREFERENCES')
+        col = quality_box.column()
         col.prop(get_scene().render, 'engine')
 
         render_engine = get_scene().render.engine
@@ -474,19 +507,22 @@ class CT_PT_RenderPanel(CT_BasePanel, Panel):
             pass
 
         if head_mat:
-            col.prop(clone_props, 'use_realistic_skin')
+            skin_box = layout.box()
+            skin_box.label(text='Skin Finish', icon='MATERIAL')
+            skin_box.prop(clone_props, 'use_realistic_skin')
 
             if clone_props.use_realistic_skin:                 
                 nodes = get_nodes(head_mat)
                 bsdf_node = get_node(nodes, 'Principled BSDF')
-        
-                col.prop(bsdf_node.inputs[1], 'default_value', text='Adjust')
+                skin_box.prop(bsdf_node.inputs[1], 'default_value', text='Adjust')
 
-        col.prop(ctglobals, 'use_transparent', text='Transparent')
+        output_box = layout.box()
+        output_box.label(text='Render Output', icon='OUTPUT')
+        output_box.prop(ctglobals, 'use_transparent', text='Transparent Background')
 
-        col = layout.column()
-        col.scale_y = 1.5
-        render_op = col.operator('render.render', text='Render Image', depress=True, icon='RENDER_STILL')
+        render_actions = output_box.row()
+        render_actions.scale_y = 1.35
+        render_op = render_actions.operator('render.render', text='Render Image', icon='RENDER_STILL')
         render_op.use_viewport = True
 
         box = layout.box()
@@ -494,8 +530,19 @@ class CT_PT_RenderPanel(CT_BasePanel, Panel):
         box.prop(ctglobals, 'charsheet_preset', text='Preset')
         box.prop(ctglobals, 'charsheet_output_path', text='Output')
         box.prop(ctglobals, 'charsheet_transparent_bg')
-        box.prop(ctglobals, 'charsheet_body_views')
-        box.prop(ctglobals, 'charsheet_include_closeups')
+        if ctglobals.charsheet_preset != 'FASHION_SHOOT':
+            box.prop(ctglobals, 'charsheet_body_views')
+            box.prop(ctglobals, 'charsheet_include_closeups')
+        else:
+            box.label(text='Fashion Shoot uses a predefined editorial camera sequence.', icon='CAMERA_DATA')
+            box.prop(ctglobals, 'fashion_pose_mode', text='Pose Assignment')
+            if ctglobals.fashion_pose_mode == 'CYCLE_POSES':
+                pose_col = box.column(align=True)
+                pose_col.label(text='Pose Cycle', icon='POSE_HLT')
+                pose_col.prop(ctglobals, 'fashion_pose_1', text='Pose 1')
+                pose_col.prop(ctglobals, 'fashion_pose_2', text='Pose 2')
+                pose_col.prop(ctglobals, 'fashion_pose_3', text='Pose 3')
+                pose_col.prop(ctglobals, 'fashion_pose_4', text='Pose 4')
         box.prop(ctglobals, 'charsheet_build_page')
         if ctglobals.charsheet_build_page:
             box.prop(ctglobals, 'charsheet_page_columns')
@@ -503,21 +550,6 @@ class CT_PT_RenderPanel(CT_BasePanel, Panel):
         row = box.row()
         row.scale_y = 1.3
         row.operator(ctops.CT_OT_RenderCharacterSheet.bl_idname, text='Render Character Sheet', icon='RENDER_STILL')
-
-        if len(ctglobals.charsheet_shots) > 0:
-            list_box = layout.box()
-            list_box.label(text='Sheet Builder', icon='SEQ_PREVIEW')
-            list_box.template_list(
-                'CT_UL_CharacterSheetShots',
-                '',
-                ctglobals,
-                'charsheet_shots',
-                ctglobals,
-                'charsheet_shot_index',
-                rows=6
-            )
-            row = list_box.row(align=True)
-            row.operator(ctops.CT_OT_RebuildCharacterSheet.bl_idname, text='Rebuild Stitched Sheet', icon='FILE_REFRESH')
 
 class CT_PT_ExportPanel(CT_BasePanel, Panel):
     bl_label = 'Export'

@@ -759,6 +759,13 @@ class CT_OT_LoadPosesOperator(Operator):
 
         ctutils.load_poses_from_blendfile(context)
         ctutils.setup(context)
+        try:
+            props = context.scene.clone_props
+            target_arm = CT_OT_ApplyPoseFromDropdown._get_target_armature(props)
+            if target_arm is not None:
+                CT_OT_ApplyPoseFromDropdown._store_default_pose_snapshot(target_arm)
+        except Exception as ex:
+            print(f"CloneX: Warning - Could not capture default pose snapshot on pose load: {ex}")
 
         return {'FINISHED'}
 
@@ -966,7 +973,73 @@ def _compute_distance_for_fill(bbox_height, fill_percent=0.8, lens_mm=50.0, sens
     return bbox_height / denom
 
 
+def _orbit_camera_about_target(target, distance, yaw_deg, pitch_deg):
+    yaw = math.radians(yaw_deg)
+    pitch = math.radians(pitch_deg)
+    xy = distance * math.cos(pitch)
+    loc_x = target.x + xy * math.sin(yaw)
+    loc_y = target.y - xy * math.cos(yaw)
+    loc_z = target.z + distance * math.sin(pitch)
+    direction = (target - mathutils.Vector((loc_x, loc_y, loc_z))).normalized()
+    rot_eul = direction.to_track_quat('-Z', 'Y').to_euler()
+    return (loc_x, loc_y, loc_z), (rot_eul.x, rot_eul.y, rot_eul.z)
+
+
+def _create_fashion_shoot_cameras():
+    body_min, body_max = _get_collection_bounds("Character")
+    head_min, head_max = _get_head_bounds()
+    if not body_min or not body_max or not head_min or not head_max:
+        return []
+
+    body_center = (body_min + body_max) * 0.5
+    body_height = max(0.001, body_max.z - body_min.z)
+    head_center = (head_min + head_max) * 0.5
+    head_height = max(0.001, head_max.z - head_min.z)
+
+    # First editorial preset pack based on medium-format portrait/fashion references.
+    # Lens values are Blender mm equivalents; each shot can be tuned further in-scene.
+    shots = [
+        {"name": "FS_Head_85", "target": "head", "lens": 85.0, "yaw": 0.0, "pitch": 4.0, "fill": 0.60, "target_z": 0.00},
+        {"name": "FS_Head_105_3Q", "target": "head", "lens": 105.0, "yaw": 12.0, "pitch": 2.0, "fill": 0.56, "target_z": 0.00},
+        {"name": "FS_Bust_50", "target": "head", "lens": 50.0, "yaw": -10.0, "pitch": 1.0, "fill": 0.42, "target_z": -0.22},
+        {"name": "FS_ThreeQuarter_50", "target": "body", "lens": 50.0, "yaw": 30.0, "pitch": 2.0, "fill": 0.72, "target_z": 0.03},
+        {"name": "FS_FullBody_50", "target": "body", "lens": 50.0, "yaw": 0.0, "pitch": 0.0, "fill": 0.82, "target_z": 0.00},
+        {"name": "FS_EnvWide_50", "target": "body", "lens": 50.0, "yaw": 18.0, "pitch": -2.0, "fill": 0.48, "target_z": 0.00},
+        {"name": "FS_Seated_85", "target": "head", "lens": 85.0, "yaw": -20.0, "pitch": 3.0, "fill": 0.48, "target_z": -0.05},
+        {"name": "FS_Profile_105", "target": "head", "lens": 105.0, "yaw": 75.0, "pitch": 1.0, "fill": 0.58, "target_z": 0.00},
+    ]
+
+    cameras = []
+    for shot in shots:
+        if shot["target"] == "head":
+            target = head_center.copy()
+            target.z += head_height * shot.get("target_z", 0.0)
+            distance = _compute_distance_for_fill(head_height, fill_percent=shot["fill"], lens_mm=shot["lens"])
+        else:
+            target = body_center.copy()
+            target.z += body_height * shot.get("target_z", 0.0)
+            distance = _compute_distance_for_fill(body_height, fill_percent=shot["fill"], lens_mm=shot["lens"])
+
+        location, rotation = _orbit_camera_about_target(
+            target=target,
+            distance=distance,
+            yaw_deg=shot["yaw"],
+            pitch_deg=shot["pitch"],
+        )
+        cameras.append({
+            "name": shot["name"],
+            "location": location,
+            "rotation": rotation,
+            "lens": shot["lens"],
+        })
+
+    return cameras
+
+
 def _create_character_sheet_cameras(preset_name, body_count=10, include_closeups=True):
+    if preset_name == 'FASHION_SHOOT':
+        return _create_fashion_shoot_cameras()
+
     cameras = []
     body_min, body_max = _get_collection_bounds("Character")
 
@@ -1204,7 +1277,56 @@ def _alpha_crop_bounds(image_pixels, src_w, src_h, alpha_threshold=0.01):
     return (min_x, min_y, (max_x - min_x + 1), (max_y - min_y + 1))
 
 
-def _copy_image_into_region(sheet_pixels, sheet_w, sheet_h, image_pixels, src_w, src_h, x0, y0, w, h, scale=1.0, crop_alpha=True):
+def _content_crop_bounds(image_pixels, src_w, src_h, luma_threshold=0.02):
+    """
+    Fallback crop bounds when alpha is not usable (opaque background).
+    Detect non-background pixels using RGB luminance.
+    """
+    min_x = src_w
+    min_y = src_h
+    max_x = -1
+    max_y = -1
+
+    for y in range(src_h):
+        row = y * src_w * 4
+        for x in range(src_w):
+            i = row + (x * 4)
+            r = image_pixels[i]
+            g = image_pixels[i + 1]
+            b = image_pixels[i + 2]
+            luma = (0.2126 * r) + (0.7152 * g) + (0.0722 * b)
+            if luma > luma_threshold:
+                if x < min_x:
+                    min_x = x
+                if y < min_y:
+                    min_y = y
+                if x > max_x:
+                    max_x = x
+                if y > max_y:
+                    max_y = y
+
+    if max_x < min_x or max_y < min_y:
+        return None
+    return (min_x, min_y, (max_x - min_x + 1), (max_y - min_y + 1))
+
+
+def _copy_image_into_region(
+    sheet_pixels,
+    sheet_w,
+    sheet_h,
+    image_pixels,
+    src_w,
+    src_h,
+    x0,
+    y0,
+    w,
+    h,
+    scale=1.0,
+    crop_alpha=True,
+    crop_mode='full',
+    fit_mode='fit',
+    target_height_px=None,
+):
     if src_w <= 0 or src_h <= 0 or w <= 0 or h <= 0:
         return
 
@@ -1216,8 +1338,15 @@ def _copy_image_into_region(sheet_pixels, sheet_w, sheet_h, image_pixels, src_w,
 
     if crop_alpha:
         bounds = _alpha_crop_bounds(image_pixels, src_w, src_h)
+        if bounds is None:
+            # Opaque-background fallback for custom sheets where alpha is 1.0 everywhere.
+            bounds = _content_crop_bounds(image_pixels, src_w, src_h)
         if bounds is not None:
             crop_x, crop_y, crop_w, crop_h = bounds
+            if crop_mode == 'horizontal':
+                # Trim only left/right transparent space while preserving full vertical extent.
+                crop_y = 0
+                crop_h = src_h
             if crop_w > 0 and crop_h > 0 and (crop_w != src_w or crop_h != src_h):
                 cropped = [0.0, 0.0, 0.0, 0.0] * (crop_w * crop_h)
                 for y in range(crop_h):
@@ -1227,10 +1356,23 @@ def _copy_image_into_region(sheet_pixels, sheet_w, sheet_h, image_pixels, src_w,
                     cropped[dst_row_start:dst_row_start + (crop_w * 4)] = image_pixels[src_row_start:src_row_end]
                 source_pixels = cropped
 
-    fit = min(float(w) / float(crop_w), float(h) / float(crop_h))
+    if fit_mode == 'uniform_height':
+        target_h = int(target_height_px) if target_height_px else h
+        target_h = max(1, target_h)
+        fit = float(target_h) / float(crop_h)
+    elif fit_mode == 'height':
+        fit = float(h) / float(crop_h)
+        # Guard against extreme width overflow.
+        if int(crop_w * fit) > w:
+            fit = float(w) / float(crop_w)
+    else:
+        fit = min(float(w) / float(crop_w), float(h) / float(crop_h))
     fit *= max(0.1, scale)
     dst_w = max(1, int(crop_w * fit))
-    dst_h = max(1, int(crop_h * fit))
+    if fit_mode == 'uniform_height':
+        dst_h = max(1, int(target_height_px if target_height_px else h))
+    else:
+        dst_h = max(1, int(crop_h * fit))
 
     # center in region
     dst_x = x0 + max(0, (w - dst_w) // 2)
@@ -1268,24 +1410,57 @@ def _copy_image_into_region(sheet_pixels, sheet_w, sheet_h, image_pixels, src_w,
 
 
 def _build_a4_default_sheet(shot_items, output_path, sheet_name, transparent):
-    # Map selected shots into named slots.
-    slot_items = {}
-    for item in shot_items:
-        slot = _shot_slot_key(item.get("name", ""))
-        if slot is None:
-            slot = _shot_slot_key(item.get("path", ""))
-        if slot is None:
-            continue
-        if slot not in slot_items:
-            slot_items[slot] = item
-
-    # Require the core slots to use the fixed A4 layout.
-    required = {
+    # Canonical shot ordering.
+    canonical_body_order = [
         'front', 'left_front', 'left_side', 'left_back',
-        'right_front', 'right_side', 'right_back', 'back',
-        'close_front', 'close_side', 'close_3q'
-    }
-    if not required.issubset(set(slot_items.keys())):
+        'back', 'right_back', 'right_side', 'right_front'
+    ]
+    canonical_close_order = ['close_front', 'close_3q', 'close_side']
+
+    # Split into body/closeup sets with robust fallback matching.
+    body_by_slot = {}
+    close_by_slot = {}
+    auto_body = []
+    auto_close = []
+
+    for item in shot_items:
+        name_value = item.get("name", "")
+        path_value = item.get("path", "")
+        slot = _shot_slot_key(name_value) or _shot_slot_key(path_value)
+        normalized = _normalize_shot_name(name_value or path_value)
+
+        if slot in canonical_body_order:
+            if slot not in body_by_slot:
+                body_by_slot[slot] = item
+            continue
+        if slot in canonical_close_order:
+            if slot not in close_by_slot:
+                close_by_slot[slot] = item
+            continue
+
+        if 'body' in normalized:
+            auto_body.append(item)
+        elif 'close' in normalized:
+            auto_close.append(item)
+
+    def _dedupe_items(items):
+        seen = set()
+        out = []
+        for it in items:
+            key = (it.get("path", ""), it.get("name", ""))
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(it)
+        return out
+
+    body_items = [body_by_slot[slot] for slot in canonical_body_order if slot in body_by_slot] + auto_body
+    close_items = [close_by_slot[slot] for slot in canonical_close_order if slot in close_by_slot] + auto_close
+    body_items = _dedupe_items(body_items)
+    close_items = _dedupe_items(close_items)
+
+    # Need enough shots to build a useful fixed 2-row sheet.
+    if len(body_items) < 4 or len(close_items) < 2:
         return None
 
     # A4 landscape at 300 DPI.
@@ -1296,43 +1471,98 @@ def _build_a4_default_sheet(shot_items, output_path, sheet_name, transparent):
     content_w = sheet_w - (margin * 2)
     content_h = sheet_h - (margin * 2)
 
-    # Revised preset:
-    # Top row: Front, Left Front, Left Side, Left Back, Close 3Q, Close Side
-    # Bottom row: Back, Right Front, Right Side, Right Back, (Close Front spans last 2 columns)
-    col_w = (content_w - (gutter * 5)) // 6
+    # Layout:
+    # Top row: all available body views, evenly spaced across full width.
+    # Bottom row: available closeups across full width.
     row_h = (content_h - gutter) // 2
+    top_col_w = (content_w - (gutter * (len(body_items) - 1))) // len(body_items)
+    bottom_col_w = (content_w - (gutter * (len(close_items) - 1))) // len(close_items)
 
     x_left = margin
     y_bottom = margin
     y_top = margin + row_h + gutter
 
-    regions = {
-        'front': (x_left + (col_w + gutter) * 0, y_top, col_w, row_h),
-        'left_front': (x_left + (col_w + gutter) * 1, y_top, col_w, row_h),
-        'left_side': (x_left + (col_w + gutter) * 2, y_top, col_w, row_h),
-        'left_back': (x_left + (col_w + gutter) * 3, y_top, col_w, row_h),
-        'close_3q': (x_left + (col_w + gutter) * 4, y_top, col_w, row_h),
-        'close_side': (x_left + (col_w + gutter) * 5, y_top, col_w, row_h),
-        'back': (x_left + (col_w + gutter) * 0, y_bottom, col_w, row_h),
-        'right_front': (x_left + (col_w + gutter) * 1, y_bottom, col_w, row_h),
-        'right_side': (x_left + (col_w + gutter) * 2, y_bottom, col_w, row_h),
-        'right_back': (x_left + (col_w + gutter) * 3, y_bottom, col_w, row_h),
-        'close_front': (
-            x_left + (col_w + gutter) * 4,
-            y_bottom,
-            (col_w * 2) + gutter,
-            row_h
-        ),
-    }
+    body_regions = []
+    close_regions = []
+    for i in range(len(body_items)):
+        body_regions.append((x_left + (top_col_w + gutter) * i, y_top, top_col_w, row_h))
+    for i in range(len(close_items)):
+        close_regions.append((x_left + (bottom_col_w + gutter) * i, y_bottom, bottom_col_w, row_h))
+
+    # Compute a strict, uniform body height that fits every body slot width.
+    # This keeps character scale consistent between all body views.
+    uniform_body_height = row_h
+    body_aspects = []
+    probe_loaded = []
+    try:
+        for shot in body_items:
+            shot_path = shot.get("path", "")
+            if not shot_path or not os.path.exists(shot_path):
+                continue
+            image = bpy.data.images.load(shot_path, check_existing=False)
+            probe_loaded.append(image)
+            src_w = int(image.size[0])
+            src_h = int(image.size[1])
+            pixels = list(image.pixels[:])
+            bounds = _alpha_crop_bounds(pixels, src_w, src_h)
+            crop_w = int(bounds[2]) if bounds else src_w
+            crop_h = src_h  # horizontal crop only for body shots
+            if crop_w > 0 and crop_h > 0:
+                body_aspects.append(float(crop_w) / float(crop_h))
+    finally:
+        for image in probe_loaded:
+            try:
+                bpy.data.images.remove(image)
+            except Exception:
+                pass
+
+    if body_aspects:
+        max_aspect = max(body_aspects)
+        if max_aspect > 0:
+            uniform_body_height = min(row_h, int(top_col_w / max_aspect))
+            # Keep a small visual margin inside each slot.
+            uniform_body_height = max(1, int(uniform_body_height * 0.96))
 
     bg_alpha = 0.0 if transparent else 1.0
     sheet_pixels = [0.0, 0.0, 0.0, bg_alpha] * (sheet_w * sheet_h)
     loaded = []
     try:
-        for slot, region in regions.items():
-            shot = slot_items.get(slot)
-            if not shot:
+        for idx, shot in enumerate(body_items):
+            if idx >= len(body_regions):
+                break
+            region = body_regions[idx]
+            shot_path = shot.get("path", "")
+            if not shot_path or not os.path.exists(shot_path):
                 continue
+
+            image = bpy.data.images.load(shot_path, check_existing=False)
+            loaded.append(image)
+            src_w = int(image.size[0])
+            src_h = int(image.size[1])
+            pixels = list(image.pixels[:])
+            x0, y0, w, h = region
+            _copy_image_into_region(
+                sheet_pixels=sheet_pixels,
+                sheet_w=sheet_w,
+                sheet_h=sheet_h,
+                image_pixels=pixels,
+                src_w=src_w,
+                src_h=src_h,
+                x0=x0,
+                y0=y0,
+                w=w,
+                h=h,
+                # Keep body turntable views at strict uniform height for scale consistency.
+                scale=1.0,
+                crop_mode='horizontal',
+                fit_mode='uniform_height',
+                target_height_px=uniform_body_height,
+            )
+
+        for idx, shot in enumerate(close_items):
+            if idx >= len(close_regions):
+                break
+            region = close_regions[idx]
             shot_path = shot.get("path", "")
             if not shot_path or not os.path.exists(shot_path):
                 continue
@@ -1355,6 +1585,9 @@ def _build_a4_default_sheet(shot_items, output_path, sheet_name, transparent):
                 w=w,
                 h=h,
                 scale=float(shot.get("scale", 1.0)),
+                crop_mode='full',
+                fit_mode='fit',
+                target_height_px=None,
             )
 
         sheet_image = bpy.data.images.new(
@@ -1531,8 +1764,24 @@ class CT_OT_RenderCharacterSheet(Operator):
     bl_label = 'Render Character Sheet'
     bl_options = {'REGISTER'}
 
+    @staticmethod
+    def _fashion_pose_cycle(ctglobals):
+        if ctglobals.charsheet_preset != 'FASHION_SHOOT':
+            return []
+        if getattr(ctglobals, 'fashion_pose_mode', 'CURRENT_POSE') != 'CYCLE_POSES':
+            return []
+
+        poses = [
+            getattr(ctglobals, 'fashion_pose_1', ''),
+            getattr(ctglobals, 'fashion_pose_2', ''),
+            getattr(ctglobals, 'fashion_pose_3', ''),
+            getattr(ctglobals, 'fashion_pose_4', ''),
+        ]
+        return [p for p in poses if p and p != 'NONE']
+
     def execute(self, context):
         ctglobals = context.window_manager.ctglobals
+        wm = context.window_manager
         preset_name = ctglobals.charsheet_preset
         cameras = _create_character_sheet_cameras(
             preset_name=preset_name,
@@ -1558,11 +1807,16 @@ class CT_OT_RenderCharacterSheet(Operator):
         scene.render.film_transparent = ctglobals.charsheet_transparent_bg
         scene.render.image_settings.color_mode = 'RGBA' if ctglobals.charsheet_transparent_bg else 'RGB'
         ctglobals.charsheet_shots.clear()
+        pose_cycle = self._fashion_pose_cycle(ctglobals)
 
         rendered_count = 0
         rendered_paths = []
         try:
             for index, cam in enumerate(cameras):
+                if pose_cycle:
+                    wm.selected_pose_action = pose_cycle[index % len(pose_cycle)]
+                    bpy.ops.animation.apply_pose_from_dropdown()
+
                 cam_data = bpy.data.cameras.new(name=f"CT_CharSheetCamData_{index:02}")
                 cam_obj = bpy.data.objects.new(name=f"CT_CharSheetCam_{index:02}", object_data=cam_data)
                 scene.collection.objects.link(cam_obj)
@@ -1685,15 +1939,15 @@ class CT_OT_InitStyleLibraryButton(Operator):
         style_lib_init = context.window_manager.ctglobals.style_lib_initialized
 
         if prefs:
-            path = prefs.style_library_path
-            
-            if path != '' and not style_lib_init:
+            managed_path = ctutils.get_managed_style_library_dir(ensure=True)
+            if not style_lib_init:
                 ctutils.initialize_clonex_asset_library(
-                    'CloneX Style Library', 
-                    os.path.join(path, 'clonex_style_library')
+                    ctutils.STYLE_LIBRARY_NAME,
+                    managed_path
                 )
-
                 context.window_manager.ctglobals.style_lib_initialized = True
+            # Keep preference field populated for visibility/backward compatibility.
+            prefs.style_library_path = managed_path
 
         return {'FINISHED'}
 
@@ -1704,14 +1958,105 @@ class CT_OT_SyncStyleLibraryButton(Operator):
     bl_label = 'Sync Style Library'        
 
     def execute(self, context):
-        path = ''
-
-        for al in bpy.context.preferences.filepaths.asset_libraries:
-            if al.name == 'CloneX Style Library':
-                path = al.path
+        path = ctutils.get_style_library_path(context)
 
         ctutils.sync_assets_to_style_library(path)
 
+        return {'FINISHED'}
+
+
+class CT_OT_ExportStyleLibraryOperator(Operator):
+    """Export managed style library folder to a chosen directory"""
+
+    bl_idname = 'ct.export_style_library_operator'
+    bl_label = 'Export Style Library'
+
+    directory: StringProperty(subtype='DIR_PATH')
+
+    def execute(self, context):
+        src = ctutils.get_style_library_path(context)
+        if not src or not os.path.isdir(src):
+            self.report({'ERROR'}, 'Style library path is unavailable')
+            return {'CANCELLED'}
+        if not self.directory:
+            self.report({'ERROR'}, 'Please choose an export directory')
+            return {'CANCELLED'}
+
+        export_root = os.path.join(self.directory, 'clonex_style_library_export')
+        os.makedirs(export_root, exist_ok=True)
+
+        copied = 0
+        for root, _, files in os.walk(src):
+            rel = os.path.relpath(root, src)
+            dst_root = export_root if rel == '.' else os.path.join(export_root, rel)
+            os.makedirs(dst_root, exist_ok=True)
+            for f in files:
+                shutil.copy2(os.path.join(root, f), os.path.join(dst_root, f))
+                copied += 1
+
+        self.report({'INFO'}, f'Exported style library ({copied} files) to {export_root}')
+        return {'FINISHED'}
+
+    def invoke(self, context, event):
+        context.window_manager.fileselect_add(self)
+        return {'RUNNING_MODAL'}
+
+
+class CT_OT_RelinkOfflineStylesOperator(Operator):
+    """Relink offline style sources by scanning a chosen root folder"""
+
+    bl_idname = 'ct.relink_offline_styles_operator'
+    bl_label = 'Relink Offline Styles'
+
+    directory: StringProperty(subtype='DIR_PATH')
+
+    def execute(self, context):
+        if not self.directory:
+            self.report({'ERROR'}, 'Please choose a search directory')
+            return {'CANCELLED'}
+
+        relinked = ctutils.relink_offline_style_sources(self.directory, context)
+        if relinked == 0:
+            self.report({'INFO'}, 'No offline style sources were relinked')
+        else:
+            self.report({'INFO'}, f'Relinked {relinked} offline style source(s)')
+        return {'FINISHED'}
+
+    def invoke(self, context, event):
+        context.window_manager.fileselect_add(self)
+        return {'RUNNING_MODAL'}
+
+
+class CT_OT_ClearOfflineStylesOperator(Operator):
+    """Delete offline source references from the style-source registry"""
+
+    bl_idname = 'ct.clear_offline_styles_operator'
+    bl_label = 'Delete Offline References'
+
+    def execute(self, context):
+        removed = ctutils.clear_offline_style_sources(context)
+        if removed == 0:
+            self.report({'INFO'}, 'No offline references to delete')
+        else:
+            self.report({'INFO'}, f'Deleted {removed} offline reference(s)')
+        return {'FINISHED'}
+
+
+class CT_OT_MergeDuplicateStylesOperator(Operator):
+    """Merge duplicate style assets into single canonical entries"""
+
+    bl_idname = 'ct.merge_duplicate_styles_operator'
+    bl_label = 'Merge Duplicate Styles'
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        merged = ctutils.merge_duplicate_style_entries(context)
+        if merged == 0:
+            self.report({'INFO'}, 'No duplicate style entries found')
+        else:
+            self.report({'INFO'}, f'Merged {merged} duplicate style entrie(s)')
+            # Persist merged assets to managed style library.
+            ctutils.request_style_library_sync(ctutils.get_style_library_path(context))
         return {'FINISHED'}
 
 class StyleLibraryDrawingHandler:
@@ -2282,6 +2627,58 @@ class CT_OT_ApplyPoseFromDropdown(Operator):
             except Exception as ex:
                 print(f"CloneX: Warning - Could not set action slot: {ex}")
 
+    @staticmethod
+    def _store_default_pose_snapshot(target_arm):
+        if target_arm is None or target_arm.type != 'ARMATURE':
+            return
+        if target_arm.get('_clonex_default_pose_snapshot'):
+            return
+
+        snapshot = {}
+        for pb in target_arm.pose.bones:
+            entry = {
+                'rotation_mode': pb.rotation_mode,
+                'location': list(pb.location),
+                'scale': list(pb.scale),
+            }
+            if pb.rotation_mode == 'QUATERNION':
+                entry['rotation_quaternion'] = list(pb.rotation_quaternion)
+            elif pb.rotation_mode == 'AXIS_ANGLE':
+                entry['rotation_axis_angle'] = list(pb.rotation_axis_angle)
+            else:
+                entry['rotation_euler'] = list(pb.rotation_euler)
+            snapshot[pb.name] = entry
+
+        target_arm['_clonex_default_pose_snapshot'] = json.dumps(snapshot)
+
+    @staticmethod
+    def _restore_pose_snapshot(target_arm):
+        snapshot_json = target_arm.get('_clonex_default_pose_snapshot')
+        if not snapshot_json:
+            return False
+
+        try:
+            snapshot = json.loads(snapshot_json)
+        except Exception as ex:
+            print(f"CloneX: Warning - Could not decode default pose snapshot: {ex}")
+            return False
+
+        for pb in target_arm.pose.bones:
+            entry = snapshot.get(pb.name)
+            if not entry:
+                continue
+            pb.rotation_mode = entry.get('rotation_mode', pb.rotation_mode)
+            pb.location = entry.get('location', (0.0, 0.0, 0.0))
+            pb.scale = entry.get('scale', (1.0, 1.0, 1.0))
+
+            if pb.rotation_mode == 'QUATERNION':
+                pb.rotation_quaternion = entry.get('rotation_quaternion', (1.0, 0.0, 0.0, 0.0))
+            elif pb.rotation_mode == 'AXIS_ANGLE':
+                pb.rotation_axis_angle = entry.get('rotation_axis_angle', (0.0, 0.0, 1.0, 0.0))
+            else:
+                pb.rotation_euler = entry.get('rotation_euler', (0.0, 0.0, 0.0))
+        return True
+
     def execute(self, context):
         props = context.scene.clone_props
         wm = context.window_manager
@@ -2295,6 +2692,8 @@ class CT_OT_ApplyPoseFromDropdown(Operator):
         if target_arm is None:
             self.report({'ERROR'}, 'Could not find target Clone armature')
             return {'CANCELLED'}
+
+        self._store_default_pose_snapshot(target_arm)
 
         action = bpy.data.actions.get(selected_pose)
         selected_pack = getattr(wm, 'content_pack_poses', 'Current File')
@@ -2327,6 +2726,94 @@ class CT_OT_ApplyPoseFromDropdown(Operator):
         self._assign_action_slot(target_arm)
         context.scene.frame_set(1)
         self.report({'INFO'}, f"Applied pose: {selected_pose}")
+        return {'FINISHED'}
+
+class CT_OT_RestoreDefaultAPose(Operator):
+    bl_idname = "animation.restore_default_a_pose"
+    bl_label = "Restore A Pose"
+    bl_description = "Restores the character to its default A pose (not content-pack standing poses)"
+    bl_options = {"REGISTER", "UNDO"}
+
+    @staticmethod
+    def _reset_pose_bones_to_rest(target_arm):
+        for pb in target_arm.pose.bones:
+            pb.location = (0.0, 0.0, 0.0)
+            pb.scale = (1.0, 1.0, 1.0)
+
+            if pb.rotation_mode == 'QUATERNION':
+                pb.rotation_quaternion = (1.0, 0.0, 0.0, 0.0)
+            elif pb.rotation_mode == 'AXIS_ANGLE':
+                pb.rotation_axis_angle = (0.0, 0.0, 1.0, 0.0)
+            else:
+                pb.rotation_euler = (0.0, 0.0, 0.0)
+
+    @staticmethod
+    def _apply_local_default_action(target_arm, gender):
+        preferred_local_actions = {
+            f"{gender} Default Pose",
+            f"{gender} A Pose",
+            f"{gender} Default A Pose",
+            "Default Pose",
+            "A Pose",
+        }
+
+        def action_rank(action_name):
+            normalized = action_name.lower().replace('_', ' ').replace('-', ' ')
+            exact_score = 0 if action_name in preferred_local_actions else 1
+            gender_score = 0 if gender.lower() in normalized else 1
+            default_score = 0 if 'default' in normalized else 1
+            a_pose_score = 0 if 'a pose' in normalized or 'a  pose' in normalized else 1
+            standing_penalty = 1 if 'standing' in normalized else 0
+            return (exact_score, gender_score, default_score, a_pose_score, standing_penalty, len(action_name))
+
+        candidates = [
+            action for action in bpy.data.actions
+            if any(token in action.name.lower().replace('_', ' ').replace('-', ' ')
+                   for token in (gender.lower(), 'default', 'a pose'))
+            and 'standing' not in action.name.lower()
+        ]
+        for action in sorted(candidates, key=lambda a: action_rank(a.name)):
+            if target_arm.animation_data is None:
+                target_arm.animation_data_create()
+            target_arm.animation_data.action = action
+            CT_OT_ApplyPoseFromDropdown._assign_action_slot(target_arm)
+            return action.name
+        return None
+
+    def execute(self, context):
+        props = context.scene.clone_props
+        gender = context.scene.clone_props.gender.capitalize()
+        target_arm = CT_OT_ApplyPoseFromDropdown._get_target_armature(props)
+        if target_arm is None:
+            self.report({'ERROR'}, 'Could not find target Clone armature')
+            return {'CANCELLED'}
+
+        # Prefer local default/A-pose actions from the loaded character file.
+        applied_action = self._apply_local_default_action(target_arm, gender)
+        if applied_action:
+            context.scene.frame_set(1)
+            self.report({'INFO'}, f"Restored A pose using local action: {applied_action}")
+            return {'FINISHED'}
+
+        # Preferred fallback: restore the original pose snapshot captured before the
+        # first imported pose was applied in this session.
+        if target_arm.animation_data:
+            target_arm.animation_data.action = None
+            if hasattr(target_arm.animation_data, 'action_slot'):
+                try:
+                    target_arm.animation_data.action_slot = None
+                except Exception:
+                    pass
+
+        if CT_OT_ApplyPoseFromDropdown._restore_pose_snapshot(target_arm):
+            context.scene.frame_set(1)
+            self.report({'INFO'}, "Restored default pose from stored character snapshot")
+            return {'FINISHED'}
+
+        # Final fallback: reset to armature rest transforms.
+        self._reset_pose_bones_to_rest(target_arm)
+        context.scene.frame_set(1)
+        self.report({'INFO'}, "Restored default A pose from rig rest transforms")
         return {'FINISHED'}
 
 class CT_OT_RefreshContentPacks(Operator):
@@ -2724,6 +3211,10 @@ classes = (
     CT_OT_PoseModeButton,
     CT_OT_InitStyleLibraryButton,
     CT_OT_SyncStyleLibraryButton,
+    CT_OT_ExportStyleLibraryOperator,
+    CT_OT_RelinkOfflineStylesOperator,
+    CT_OT_ClearOfflineStylesOperator,
+    CT_OT_MergeDuplicateStylesOperator,
     CT_OT_OpenStyleLibraryButton,
     CT_OT_BlenderStyleSelectOperator,
     CT_OT_GlbStyleSelectOperator,
@@ -2736,6 +3227,7 @@ classes = (
     CT_OT_InstallContentPackOperator,
     CT_OT_ApplyAnimationAsset,
     CT_OT_ApplyPoseFromDropdown,
+    CT_OT_RestoreDefaultAPose,
     CT_OT_RefreshContentPacks,
     CT_OT_ApplyFacialFeatureOperator,
     CT_OT_RemoveFacialFeatureOperator,
@@ -2753,7 +3245,7 @@ def register():
 
     for al in bpy.context.preferences.filepaths.asset_libraries:
         print('Checking library ' + al.name)
-        if al.name == 'CloneX Style Library':
+        if al.name == ctutils.STYLE_LIBRARY_NAME:
             print('Found CloneX Style Library')
             bpy.context.window_manager.ctglobals.style_lib_initialized = True
 

@@ -205,9 +205,35 @@ class CloneToolsGlobalPropertyGroup(PropertyGroup):
             ('A_POSE', 'A-Pose', 'A-Pose sheet naming'),
             ('T_POSE', 'T-Pose', 'T-Pose sheet naming'),
             ('ACTION_POSE', 'Action Pose', 'Action pose sheet naming'),
+            ('FASHION_SHOOT', 'Fashion Shoot', 'Editorial fashion sequence with predefined camera/lens setup'),
             ('CUSTOM', 'Custom', 'Custom sheet naming')
         ],
         default='CUSTOM'
+    )
+    fashion_pose_mode: EnumProperty(
+        name='Fashion Pose Mode',
+        description='How Fashion Shoot assigns poses across shots',
+        items=[
+            ('CURRENT_POSE', 'Current Pose', 'Use current character pose for all Fashion Shoot cameras'),
+            ('CYCLE_POSES', 'Cycle Selected Poses', 'Cycle through selected pose actions across Fashion Shoot cameras'),
+        ],
+        default='CURRENT_POSE'
+    )
+    fashion_pose_1: EnumProperty(
+        name='Pose 1',
+        items=ctutils.get_pose_action_items
+    )
+    fashion_pose_2: EnumProperty(
+        name='Pose 2',
+        items=ctutils.get_pose_action_items
+    )
+    fashion_pose_3: EnumProperty(
+        name='Pose 3',
+        items=ctutils.get_pose_action_items
+    )
+    fashion_pose_4: EnumProperty(
+        name='Pose 4',
+        items=ctutils.get_pose_action_items
     )
     charsheet_output_path: StringProperty(
         name='Character Sheet Output',

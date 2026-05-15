@@ -14,6 +14,248 @@ _style_sync_in_progress = False
 _style_sync_pending = False
 _style_sync_path = ""
 _pose_action_cache = {}
+STYLE_LIBRARY_NAME = 'CloneX Style Library'
+STYLE_SOURCE_REGISTRY = 'style_sources.json'
+
+
+def get_managed_style_library_dir(ensure=False):
+    """
+    Stable managed location for the style library under Blender user data.
+    This avoids accidental unlinks when source project folders move.
+    """
+    path = bpy.utils.user_resource(
+        'DATAFILES',
+        path=os.path.join('clonex_wtfork', 'style_library'),
+        create=ensure
+    )
+    if ensure:
+        os.makedirs(path, exist_ok=True)
+    return path
+
+
+def get_style_library_path(context=None):
+    ctx = context if context is not None else bpy.context
+    try:
+        for al in ctx.preferences.filepaths.asset_libraries:
+            if al.name == STYLE_LIBRARY_NAME:
+                return al.path
+    except Exception:
+        pass
+
+    try:
+        addon = ctx.preferences.addons.get(__package__)
+        if addon is not None:
+            configured = bpy.path.abspath(addon.preferences.style_library_path).strip()
+            if configured:
+                return os.path.join(configured, 'clonex_style_library')
+    except Exception:
+        pass
+
+    return get_managed_style_library_dir(ensure=False)
+
+
+def _style_source_registry_path(style_lib_path):
+    return os.path.join(style_lib_path, STYLE_SOURCE_REGISTRY)
+
+
+def load_style_source_registry(style_lib_path):
+    path = _style_source_registry_path(style_lib_path)
+    if not os.path.exists(path):
+        return {}
+    try:
+        with open(path, 'r') as handle:
+            data = json.load(handle)
+            return data if isinstance(data, dict) else {}
+    except Exception as ex:
+        print(f"CloneX: Warning - Could not read source registry '{path}': {ex}")
+        return {}
+
+
+def save_style_source_registry(style_lib_path, data):
+    path = _style_source_registry_path(style_lib_path)
+    try:
+        with open(path, 'w') as handle:
+            json.dump(data, handle, indent=2)
+        return True
+    except Exception as ex:
+        print(f"CloneX: Warning - Could not write source registry '{path}': {ex}")
+        return False
+
+
+def record_style_source(asset_name, source_path, context=None):
+    if not asset_name or not source_path:
+        return False
+    if not os.path.exists(source_path):
+        # Still record path as provided; may be temporary/offline already.
+        pass
+
+    style_lib = get_style_library_path(context)
+    if not style_lib:
+        return False
+    os.makedirs(style_lib, exist_ok=True)
+    reg = load_style_source_registry(style_lib)
+    reg[asset_name] = {
+        'source_path': source_path,
+        'source_name': os.path.basename(source_path),
+        'updated_at': time.time(),
+    }
+    return save_style_source_registry(style_lib, reg)
+
+
+def get_offline_style_sources(context=None):
+    style_lib = get_style_library_path(context)
+    if not style_lib:
+        return []
+    reg = load_style_source_registry(style_lib)
+    offline = []
+    for asset_name, meta in reg.items():
+        source_path = str(meta.get('source_path', ''))
+        if not source_path:
+            continue
+        if not os.path.exists(source_path):
+            offline.append((asset_name, source_path, meta.get('source_name', '')))
+    return sorted(offline, key=lambda x: x[0].lower())
+
+
+def relink_offline_style_sources(search_root, context=None):
+    if not search_root or not os.path.isdir(search_root):
+        return 0
+
+    style_lib = get_style_library_path(context)
+    if not style_lib:
+        return 0
+    reg = load_style_source_registry(style_lib)
+    offline = get_offline_style_sources(context)
+    if not offline:
+        return 0
+
+    file_index = {}
+    for root, _, files in os.walk(search_root):
+        for f in files:
+            file_index.setdefault(f.lower(), []).append(os.path.join(root, f))
+
+    relinked = 0
+    for asset_name, _, source_name in offline:
+        candidates = file_index.get(source_name.lower(), [])
+        if not candidates:
+            continue
+        reg.setdefault(asset_name, {})
+        reg[asset_name]['source_path'] = candidates[0]
+        reg[asset_name]['source_name'] = os.path.basename(candidates[0])
+        reg[asset_name]['updated_at'] = time.time()
+        relinked += 1
+
+    if relinked > 0:
+        save_style_source_registry(style_lib, reg)
+    return relinked
+
+
+def clear_offline_style_sources(context=None):
+    style_lib = get_style_library_path(context)
+    if not style_lib:
+        return 0
+    reg = load_style_source_registry(style_lib)
+    to_delete = [k for k, v in reg.items() if not os.path.exists(str(v.get('source_path', '')))]
+    for key in to_delete:
+        reg.pop(key, None)
+    if to_delete:
+        save_style_source_registry(style_lib, reg)
+    return len(to_delete)
+
+
+def canonical_style_key(name):
+    value = (name or '').strip().lower()
+    # Remove Blender duplicate numeric suffixes: ".001"
+    value = re.sub(r'\.\d{3,}$', '', value)
+    # Remove trailing numeric/hash suffix chunks often created during repeated imports.
+    value = re.sub(r'([_-][0-9]+)$', '', value)
+    value = re.sub(r'([_-][0-9a-f]{6,8})$', '', value)
+    return value
+
+
+def merge_duplicate_style_entries(context=None):
+    """
+    Merge duplicate style collection assets by canonical name.
+    Keeps one collection per canonical key and removes duplicate datablocks.
+    Also merges source-registry metadata.
+    """
+    grouped = {}
+    for coll in bpy.data.collections:
+        if not coll.asset_data:
+            continue
+        # Focus on style-like asset names to avoid unrelated helper collections.
+        if not (coll.name.startswith(('m_', 'f_', 'ff_'))):
+            continue
+        key = canonical_style_key(coll.name)
+        grouped.setdefault(key, []).append(coll)
+
+    merged = 0
+    for key, colls in grouped.items():
+        if len(colls) < 2:
+            continue
+
+        # Prefer clean base name without numeric suffix.
+        def rank(c):
+            return (
+                1 if re.search(r'\.\d{3,}$', c.name) else 0,
+                len(c.name),
+                c.name.lower(),
+            )
+
+        keep = sorted(colls, key=rank)[0]
+        duplicates = [c for c in colls if c != keep]
+
+        # Update trait collection references in scene.
+        scene = bpy.context.scene
+        if scene and hasattr(scene, 'clone_props'):
+            trait_coll = scene.clone_props.trait_collection
+            for trait in trait_coll:
+                if trait.name in {d.name for d in duplicates}:
+                    trait.name = keep.name
+
+        for dup in duplicates:
+            try:
+                # Unlink from any parent children list before delete.
+                for parent in bpy.data.collections:
+                    if dup.name in parent.children:
+                        parent.children.unlink(dup)
+                bpy.data.collections.remove(dup, do_unlink=True)
+                merged += 1
+            except Exception as ex:
+                print(f"CloneX: Warning - Could not remove duplicate style '{dup.name}': {ex}")
+
+    # Merge source registry entries for duplicate names.
+    style_lib = get_style_library_path(context)
+    if style_lib and os.path.isdir(style_lib):
+        reg = load_style_source_registry(style_lib)
+        if reg:
+            by_key = {}
+            for name, meta in reg.items():
+                by_key.setdefault(canonical_style_key(name), []).append((name, meta))
+
+            updated = False
+            for key, entries in by_key.items():
+                if len(entries) < 2:
+                    continue
+                # Prefer an online path if available.
+                entries_sorted = sorted(
+                    entries,
+                    key=lambda x: (
+                        0 if os.path.exists(str(x[1].get('source_path', ''))) else 1,
+                        len(x[0]),
+                    )
+                )
+                keep_name, keep_meta = entries_sorted[0]
+                for remove_name, _ in entries_sorted[1:]:
+                    if remove_name in reg:
+                        reg.pop(remove_name, None)
+                        updated = True
+                reg[keep_name] = keep_meta
+
+            if updated:
+                save_style_source_registry(style_lib, reg)
+
+    return merged
 
 def get_content_packs_dir(context=None):
     """
@@ -336,14 +578,21 @@ def copy_shapekey_drivers(head_object):
             target.data_path = 'key_blocks["%s"].value' % key # this is the relative data path from the shape keys object
 
 def initialize_clonex_asset_library(name, library_path):
-    if not os.path.exists(library_path):
-        os.mkdir(library_path)
+    os.makedirs(library_path, exist_ok=True)
 
-    bpy.ops.preferences.asset_library_add(directory=library_path)
+    already_registered = False
+    for al in bpy.context.preferences.filepaths.asset_libraries:
+        if al.path == library_path or al.name == name:
+            already_registered = True
+            break
+
+    if not already_registered:
+        bpy.ops.preferences.asset_library_add(directory=library_path)
 
     for al in bpy.context.preferences.filepaths.asset_libraries:
-        if al.path == library_path:
+        if al.path == library_path or al.name == name:
             al.name = name
+            al.path = library_path
 
     sync_assets_to_style_library(library_path)
 
@@ -966,6 +1215,7 @@ def load_clone_trait_assets(trait_name, trait_dir, filepath, equip_now, auto_cat
     trait_collection = get_collection(trait_name)
 
     if not trait_collection:
+        record_style_source(trait_name, filepath)
         with bpy.data.libraries.load(filepath) as (data_from, data_to):
             data_to.collections = data_from.collections
 
@@ -1028,6 +1278,7 @@ def load_glb_trait_asset(trait_name, filepath, equip_now):
     trait_collection = get_collection(trait_name)
 
     if not trait_collection:
+        record_style_source(trait_name, filepath)
         trait_collection = bpy.data.collections.new(trait_name)
 
         deselect_all_objects()
@@ -1347,9 +1598,27 @@ def get_pose_action_items(self, context):
         blend_path = get_pose_pack_blend_path(context, selected_pack)
         action_names = _get_actions_from_blend(blend_path)
 
-    if selected_gender:
-        prefix = selected_gender.capitalize() + ' '
-        gender_actions = [name for name in action_names if name.startswith(prefix)]
+    # Content packs are already gender-scoped by pack metadata, so avoid
+    # over-filtering by action name. Keep local-file filtering only.
+    if selected_gender and selected_pack == 'Current File':
+        gender_token = selected_gender.lower()
+        opposite_gender = 'female' if gender_token == 'male' else 'male'
+
+        def matches_local_gender(action_name):
+            text = action_name.lower()
+            tokens = [t for t in re.split(r'[^a-z0-9]+', text) if t]
+            if gender_token in tokens:
+                return True
+            if opposite_gender in tokens:
+                return False
+            if gender_token == 'male' and (text.startswith('m_') or text.startswith('male ')):
+                return True
+            if gender_token == 'female' and (text.startswith('f_') or text.startswith('female ')):
+                return True
+            # If the action name has no explicit gender marker, keep it visible.
+            return True
+
+        gender_actions = [name for name in action_names if matches_local_gender(name)]
         if gender_actions:
             action_names = gender_actions
 
@@ -1520,7 +1789,7 @@ def get_asset_catalog_names(self, context):
     catalog_names = []
 
     for al in context.preferences.filepaths.asset_libraries:
-        if al.name == 'CloneX Style Library':
+        if al.name == STYLE_LIBRARY_NAME:
             # Parse the blender_assets.cats.txt file to populate the list
             # of valid asset catalog choices
             style_lib_path = Path(al.path)
